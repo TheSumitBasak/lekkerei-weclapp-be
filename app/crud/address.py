@@ -1,5 +1,5 @@
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 from app.models.address import Address
 from app.models.relationship import customer_address
 
@@ -9,7 +9,25 @@ def get_address_by_id(db: Session, id: int) -> Address:
 
 
 def get_all_addresses(db: Session) -> list[Address]:
-    return db.query(Address).all()
+    return (
+        db.query(Address)
+        .options(
+            load_only(
+                Address.id,
+                Address.sequence,
+                Address.billing_street,
+                Address.billing_zip_code,
+                Address.billing_city,
+                Address.billing_country,
+                Address.billing_email,
+                Address.shipping_street,
+                Address.shipping_zip_code,
+                Address.shipping_city,
+                Address.shipping_country,
+            )
+        )
+        .all()
+    )
 
 
 def create_address(db: Session, address: Address) -> Address:

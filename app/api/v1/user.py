@@ -1,5 +1,5 @@
 from typing import Optional
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy import or_
 from sqlalchemy.orm import Session
 from app.db.session import get_db
@@ -41,8 +41,13 @@ def list_users_summary(
 
 
 @user_router.get("/", response_model=UserListResponse)
-def list_users(current_user: User = Depends(RequireAccess("/dashboard/settings/users")), db: Session = Depends(get_db)):
-    users = get_all_users(db)
+def list_users(
+    fields: Optional[str] = Query(None, description="Comma-separated column names, e.g. id,first_name,email,accesses"),
+    current_user: User = Depends(RequireAccess("/dashboard/settings/users")),
+    db: Session = Depends(get_db),
+):
+    field_list = [f.strip() for f in fields.split(",")] if fields else None
+    users = get_all_users(db, fields=field_list)
     return UserListResponse(message="Users fetched successfully", data=users)
 
 

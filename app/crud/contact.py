@@ -1,5 +1,5 @@
 from sqlalchemy import select
-from sqlalchemy.orm import Session
+from sqlalchemy.orm import Session, load_only
 from app.models.contact import Contact
 from app.models.relationship import customer_contact
 
@@ -9,7 +9,24 @@ def get_contact_by_id(db: Session, id: int) -> Contact:
 
 
 def get_all_contacts(db: Session) -> list[Contact]:
-    return db.query(Contact).all()
+    return (
+        db.query(Contact)
+        .options(
+            load_only(
+                Contact.id,
+                Contact.sequence,
+                Contact.primary_first_name,
+                Contact.primary_last_name,
+                Contact.primary_email,
+                Contact.primary_phone,
+                Contact.billing_first_name,
+                Contact.billing_last_name,
+                Contact.billing_email,
+                Contact.billing_phone,
+            )
+        )
+        .all()
+    )
 
 
 def create_contact(db: Session, contact: Contact) -> Contact:

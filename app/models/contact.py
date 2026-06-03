@@ -4,7 +4,7 @@ from sqlalchemy import Integer
 from sqlalchemy import String
 from sqlalchemy.schema import Column
 from app.db.session import Base
-from app.db.base_class import TimestampMixin
+from app.db.base import TimestampMixin
 
 class Contact(Base, TimestampMixin):
     __tablename__ = "contacts"

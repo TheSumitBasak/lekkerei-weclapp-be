@@ -1,4 +1,5 @@
-from fastapi import APIRouter, Depends, HTTPException
+from typing import Optional
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from app.db.session import get_db
 from app.models.unit import Unit
@@ -18,8 +19,13 @@ unit_router = APIRouter()
 
 
 @unit_router.get("/", response_model=UnitListResponse)
-def list_units(current_user: User = Depends(RequireAccess("/dashboard/settings/article-units")), db: Session = Depends(get_db)):
-    units = get_all_units(db)
+def list_units(
+    fields: Optional[str] = Query(None, description="Comma-separated column names, e.g. id,unit,description_de"),
+    current_user: User = Depends(RequireAccess("/dashboard/settings/article-units")),
+    db: Session = Depends(get_db),
+):
+    field_list = [f.strip() for f in fields.split(",")] if fields else None
+    units = get_all_units(db, fields=field_list)
     return UnitListResponse(message="Units fetched successfully", data=units)
 
 

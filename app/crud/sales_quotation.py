@@ -1,33 +1,67 @@
 from datetime import datetime
 from typing import Optional
 from sqlalchemy import func, case, desc, asc
-from sqlalchemy.orm import Session, joinedload
+from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.models.sales_quotation import SalesQuotation
 from app.models.sales_quotation_version import SalesQuotationVersion
 from app.models.sales_quotation_group import SalesQuotationGroup
 from app.models.sales_quotation_items import SalesQuotationItems
 from app.models.customer import Customer
+from app.models.user import User
 from app.models.events import Event
+from app.models.number_range import NumberRange
+from app.core.enum import NumberRangeType
 
 
 # ───────────────────────────────────────────
-# SQ Number
+# SQ Number  (uses NumberRange + row-level lock)
 # ───────────────────────────────────────────
 def get_next_sq_number(db: Session) -> str:
-    last = (
-        db.query(SalesQuotation.sq_number)
-        .order_by(SalesQuotation.id.desc())
+    """
+    Atomically allocate the next SQ number from the NumberRange table.
+
+    Strategy
+    --------
+    * SELECT … FOR UPDATE locks the NumberRange row for the duration of the
+      caller's transaction, preventing concurrent requests from reading the
+      same counter value.
+    * `current_number` stores the last-used numeric value (as a string).
+    * If no NumberRange exists for QUOTATIONS, we fall back to counting
+      existing quotations so the sequence stays consistent.
+    * The caller is responsible for committing (or rolling back) the
+      transaction; flushing here is enough to keep the increment visible
+      inside the same transaction.
+    """
+    nr = (
+        db.query(NumberRange)
+        .filter(NumberRange.name == NumberRangeType.QUOTATIONS)
+        .with_for_update()          # row-level lock – blocks concurrent callers
         .first()
     )
-    if last and last[0]:
-        try:
-            num = int(last[0].split("/")[1]) + 1
-        except (IndexError, ValueError):
-            num = 1
+
+    if nr is None:
+        # Fallback: derive number from existing quotations
+        count = db.query(func.count(SalesQuotation.id)).scalar() or 0
+        num = count + 1
+        prefix = "SQ"
     else:
-        num = 1
-    return f"SQ/{num:05d}"
+        # Determine starting point
+        if nr.current_number:
+            try:
+                num = int(nr.current_number) + 1
+            except ValueError:
+                num = int(nr.start_number or "1")
+        else:
+            num = int(nr.start_number or "1")
+
+        prefix = (nr.prefix or "SQ").rstrip("/")
+
+        # Persist the new counter value within the ongoing transaction
+        nr.current_number = str(num)
+        db.flush()
+
+    return f"{prefix}/{num:05d}"
 
 
 # ───────────────────────────────────────────
@@ -39,8 +73,11 @@ def get_quotation_by_id(db: Session, id: int) -> SalesQuotation:
         .options(
             joinedload(SalesQuotation.versions)
             .joinedload(SalesQuotationVersion.groups)
-            .joinedload(SalesQuotationGroup.items),
-            joinedload(SalesQuotation.customer),
+            .joinedload(SalesQuotationGroup.items)
+            .joinedload(SalesQuotationItems.article),
+            joinedload(SalesQuotation.customer).selectinload(Customer.addresses),
+            joinedload(SalesQuotation.customer).selectinload(Customer.contacts),
+            joinedload(SalesQuotation.created_by),
         )
         .filter(SalesQuotation.id == id)
         .first()
@@ -48,19 +85,29 @@ def get_quotation_by_id(db: Session, id: int) -> SalesQuotation:
 
 
 def get_quotation_by_sq_number(db: Session, sq_number: str) -> SalesQuotation:
-    return db.query(SalesQuotation).filter(SalesQuotation.sq_number == sq_number).first()
+    """Eager-load customer and created_by to prevent lazy SELECT per attribute access."""
+    return (
+        db.query(SalesQuotation)
+        .options(
+            joinedload(SalesQuotation.customer),
+            joinedload(SalesQuotation.created_by),
+        )
+        .filter(SalesQuotation.sq_number == sq_number)
+        .first()
+    )
 
 
 def create_quotation(db: Session, quotation: SalesQuotation) -> SalesQuotation:
+    """Add quotation to session and flush to obtain its auto-generated ID.
+    Caller owns the transaction boundary (commit)."""
     db.add(quotation)
-    db.commit()
-    db.refresh(quotation)
+    db.flush()
     return quotation
 
 
 def update_quotation(db: Session, quotation: SalesQuotation) -> SalesQuotation:
-    db.commit()
-    db.refresh(quotation)
+    """Flush pending changes; caller is responsible for committing."""
+    db.flush()
     return quotation
 
 
@@ -81,7 +128,7 @@ def get_all_quotations(
     sort_by_total: Optional[str] = None,  # "asc" | "desc"
     page: int = 1,
     page_size: int = 25,
-) -> list[dict]:
+) -> tuple[list[dict], int]:
     """
     Returns lightweight list dicts ready for the SalesQuotationListItem schema.
     Default ordering: quotations with unread comments first, then by created_at desc.
@@ -128,6 +175,7 @@ def get_all_quotations(
     query = (
         db.query(
             SalesQuotation.id,
+            SalesQuotation.is_accepted,
             SalesQuotation.sq_number,
             SalesQuotation.status,
             SalesQuotation.last_note_at,
@@ -135,8 +183,10 @@ def get_all_quotations(
             latest_version.c.date_of_delivery,
             latest_version.c.has_new_customer_note,
             func.coalesce(total_amount_sq.c.total_amount, 0).label("total_amount"),
+            (User.first_name + " " + User.last_name).label("created_by_name"),
         )
         .outerjoin(Customer, SalesQuotation.customer_id == Customer.id)
+        .outerjoin(User, SalesQuotation.created_by_id == User.id)
         .outerjoin(latest_version, SalesQuotation.id == latest_version.c.quotation_id)
         .outerjoin(total_amount_sq, latest_version.c.id == total_amount_sq.c.version_id)
     )
@@ -171,23 +221,26 @@ def get_all_quotations(
             SalesQuotation.id.desc(),
         )
 
-    total_count = query.count()
-    rows = query.offset((page - 1) * page_size).limit(page_size).all()
+    windowed_query = query.add_columns(func.count().over().label("total_count"))
+    rows = windowed_query.offset((page - 1) * page_size).limit(page_size).all()
 
+    total_count = rows[0].total_count if rows else 0
     results = []
     for r in rows:
         results.append(
             {
                 "id": r.id,
+                "is_accepted": r.is_accepted,
                 "sq_number": r.sq_number,
                 "customer_name": r.customer_name,
                 "status": r.status.value if r.status else None,
                 "date_of_delivery": r.date_of_delivery,
                 "total_amount": round(float(r.total_amount), 2),
                 "has_unread_comments": bool(r.has_new_customer_note),
+                "created_by_name": r.created_by_name,
             }
         )
-    return results
+    return results, total_count
 
 
 # ───────────────────────────────────────────
@@ -199,6 +252,8 @@ def get_version_by_id(db: Session, version_id: int) -> SalesQuotationVersion:
         .options(
             joinedload(SalesQuotationVersion.groups)
             .joinedload(SalesQuotationGroup.items)
+            .joinedload(SalesQuotationItems.article),
+            joinedload(SalesQuotationVersion.contact),
         )
         .filter(SalesQuotationVersion.id == version_id)
         .first()
@@ -211,6 +266,8 @@ def get_version_by_number(db: Session, quotation_id: int, version_number: int) -
         .options(
             joinedload(SalesQuotationVersion.groups)
             .joinedload(SalesQuotationGroup.items)
+            .joinedload(SalesQuotationItems.article),
+            joinedload(SalesQuotationVersion.contact),
         )
         .filter(
             SalesQuotationVersion.quotation_id == quotation_id,
@@ -226,6 +283,9 @@ def get_latest_version(db: Session, quotation_id: int) -> SalesQuotationVersion:
         .options(
             joinedload(SalesQuotationVersion.groups)
             .joinedload(SalesQuotationGroup.items)
+            .joinedload(SalesQuotationItems.article),
+            joinedload(SalesQuotationVersion.event),
+            joinedload(SalesQuotationVersion.contact),
         )
         .filter(
             SalesQuotationVersion.quotation_id == quotation_id,
@@ -241,6 +301,8 @@ def get_published_version(db: Session, quotation_id: int) -> SalesQuotationVersi
         .options(
             joinedload(SalesQuotationVersion.groups)
             .joinedload(SalesQuotationGroup.items)
+            .joinedload(SalesQuotationItems.article),
+            joinedload(SalesQuotationVersion.contact),
         )
         .filter(
             SalesQuotationVersion.quotation_id == quotation_id,
@@ -287,11 +349,14 @@ def create_version_from_source(db: Session, quotation_id: int, source_version: S
         pickup=source_version.pickup,
         pickup_date=source_version.pickup_date,
         pickup_time=source_version.pickup_time,
+        address_id=source_version.address_id,
+        contact_id=source_version.contact_id,
     )
     db.add(new_version)
     db.flush()
 
     # copy groups + items (without comments)
+    created_groups = []
     for group in source_version.groups:
         new_group = SalesQuotationGroup(
             version_id=new_version.id,
@@ -299,9 +364,13 @@ def create_version_from_source(db: Session, quotation_id: int, source_version: S
             sequence=group.sequence,
         )
         db.add(new_group)
-        db.flush()
+        created_groups.append((group, new_group))
 
-        for item in group.items:
+    # Flush once after all groups so their IDs are populated before adding items
+    db.flush()
+
+    for source_group, new_group in created_groups:
+        for item in source_group.items:
             new_item = SalesQuotationItems(
                 group_id=new_group.id,
                 sequence=item.sequence,
@@ -316,8 +385,6 @@ def create_version_from_source(db: Session, quotation_id: int, source_version: S
             )
             db.add(new_item)
 
-    db.commit()
-    db.refresh(new_version)
     return new_version
 
 
@@ -440,6 +507,8 @@ def duplicate_quotation(db: Session, source: SalesQuotation) -> SalesQuotation:
             introductory_text=latest.introductory_text,
             name=latest.name,
             email=latest.email,
+            address_id=latest.address_id,
+            contact_id=latest.contact_id,
             customer_note=None,
             has_new_customer_note=False,
             pickup=latest.pickup,
@@ -449,6 +518,7 @@ def duplicate_quotation(db: Session, source: SalesQuotation) -> SalesQuotation:
         db.add(new_ver)
         db.flush()
 
+        created_groups = []
         for group in latest.groups:
             new_g = SalesQuotationGroup(
                 version_id=new_ver.id,
@@ -456,8 +526,13 @@ def duplicate_quotation(db: Session, source: SalesQuotation) -> SalesQuotation:
                 sequence=group.sequence,
             )
             db.add(new_g)
-            db.flush()
-            for item in group.items:
+            created_groups.append((group, new_g))
+
+        # Flush once after all groups so their IDs are populated before adding items
+        db.flush()
+
+        for source_group, new_g in created_groups:
+            for item in source_group.items:
                 db.add(SalesQuotationItems(
                     group_id=new_g.id,
                     sequence=item.sequence,
@@ -471,8 +546,6 @@ def duplicate_quotation(db: Session, source: SalesQuotation) -> SalesQuotation:
                     customer_note=None,
                 ))
 
-    db.commit()
-    db.refresh(new_q)
     return new_q
 
 
@@ -487,37 +560,30 @@ def lookup_quotation_for_customer(db: Session, event_name: str, customer_name: s
     return (
         db.query(SalesQuotation)
         .join(Customer, SalesQuotation.customer_id == Customer.id)
-        .join(SalesQuotationVersion, SalesQuotation.id == SalesQuotationVersion.quotation_id)
+        .join(
+            SalesQuotationVersion,
+            (SalesQuotation.id == SalesQuotationVersion.quotation_id)
+            & (SalesQuotationVersion.is_latest_version == True),  # noqa: E712
+        )
         .join(Event, SalesQuotationVersion.event_id == Event.id)
         .filter(
-            Customer.company.ilike(f"%{customer_name}%"),
-            Event.name.ilike(f"%{event_name}%"),
+            Customer.company.ilike(f"{customer_name}%"),
+            Event.name.ilike(f"{event_name}%"),
         )
         .first()
     )
 
-
-def verify_quotation_password(db: Session, quotation_id: int, password: str) -> SalesQuotation | None:
-    return (
-        db.query(SalesQuotation)
-        .options(
-            joinedload(SalesQuotation.versions)
-            .joinedload(SalesQuotationVersion.groups)
-            .joinedload(SalesQuotationGroup.items),
-        )
-        .filter(
-            SalesQuotation.id == quotation_id,
-            SalesQuotation.password == password,
-        )
-        .first()
-    )
 
 
 # ───────────────────────────────────────────
 # Snapshot helper
 # ───────────────────────────────────────────
 def build_version_snapshot(version: SalesQuotationVersion) -> dict:
-    """Build a JSON-serialisable snapshot of a version + groups + items."""
+    """Build a JSON-serialisable snapshot of a version + groups + items.
+
+    IDs are included so the snapshot can be used to reconstruct the exact
+    state that was published, even after the live records are later edited.
+    """
     return {
         "version_number": version.version_number,
         "sales_channel_id": version.sales_channel_id,
@@ -535,15 +601,21 @@ def build_version_snapshot(version: SalesQuotationVersion) -> dict:
         "introductory_text": version.introductory_text,
         "name": version.name,
         "email": version.email,
+        "address_id": version.address_id,
+        "contact_id": version.contact_id,
         "pickup": version.pickup.value if version.pickup else None,
         "pickup_date": str(version.pickup_date) if version.pickup_date else None,
         "pickup_time": version.pickup_time,
         "groups": [
             {
+                "id": g.id,
+                "version_id": g.version_id,
                 "name": g.name,
                 "sequence": g.sequence,
                 "items": [
                     {
+                        "id": i.id,
+                        "group_id": i.group_id,
                         "sequence": i.sequence,
                         "nr": i.nr,
                         "quantity": i.quantity,
@@ -552,6 +624,7 @@ def build_version_snapshot(version: SalesQuotationVersion) -> dict:
                         "tax": i.tax,
                         "is_child": i.is_child,
                         "article_id": i.article_id,
+                        "customer_note": i.customer_note,
                     }
                     for i in g.items
                 ],

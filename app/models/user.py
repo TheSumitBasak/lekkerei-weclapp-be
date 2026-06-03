@@ -3,7 +3,7 @@ import bcrypt
 from sqlalchemy import Column, Integer, String, DateTime, event, inspect
 from sqlalchemy.orm import relationship
 from app.db.session import Base
-from app.db.base_class import TimestampMixin
+from app.db.base import TimestampMixin
 
 
 class User(Base, TimestampMixin):

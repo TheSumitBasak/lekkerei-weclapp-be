@@ -4,6 +4,14 @@ from pydantic import BaseModel
 from app.schemas.base import ResponseBase
 
 
+class ArticleShort(BaseModel):
+    id: int
+    name: str
+
+    class Config:
+        from_attributes = True
+
+
 # ───────────────────────────────────────────
 # Items
 # ───────────────────────────────────────────
@@ -30,6 +38,7 @@ class SalesQuotationItemUpdate(SalesQuotationItemBase):
 class SalesQuotationItem(SalesQuotationItemBase):
     id: int
     group_id: int
+    article: Optional[ArticleShort] = None
 
     class Config:
         from_attributes = True
@@ -64,6 +73,21 @@ class SalesQuotationGroup(SalesQuotationGroupBase):
 # ───────────────────────────────────────────
 # Version
 # ───────────────────────────────────────────
+class ContactDetail(BaseModel):
+    id: int
+    primary_first_name: Optional[str] = None
+    primary_last_name: Optional[str] = None
+    primary_email: Optional[str] = None
+    primary_phone: Optional[str] = None
+    billing_first_name: Optional[str] = None
+    billing_last_name: Optional[str] = None
+    billing_email: Optional[str] = None
+    billing_phone: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+
 class SalesQuotationVersionBase(BaseModel):
     sales_channel_id: Optional[int] = None
     date_of_delivery: date
@@ -80,6 +104,8 @@ class SalesQuotationVersionBase(BaseModel):
     introductory_text: Optional[str] = None
     name: Optional[str] = None
     email: Optional[str] = None
+    address_id: Optional[int] = None
+    contact_id: Optional[int] = None
 
 
 class SalesQuotationVersionCreate(SalesQuotationVersionBase):
@@ -102,6 +128,9 @@ class SalesQuotationVersion(SalesQuotationVersionBase):
     pickup: Optional[str] = None
     pickup_date: Optional[date] = None
     pickup_time: Optional[str] = None
+    address_id: Optional[int] = None
+    contact_id: Optional[int] = None
+    contact: Optional[ContactDetail] = None
     groups: list[SalesQuotationGroup] = []
 
     class Config:
@@ -114,10 +143,19 @@ class SalesQuotationVersion(SalesQuotationVersionBase):
 class SalesQuotationBase(BaseModel):
     customer_id: Optional[int] = None
     status: Optional[str] = "DRAFT"
+    company: Optional[str] = None
+    is_accepted: bool = False
 
 
 class SalesQuotationCreate(SalesQuotationBase):
-    version: SalesQuotationVersionCreate
+    """
+    Pass `sales_quotation_template_id` to pre-populate the version from a
+    template (groups + items are cloned automatically).  Any fields supplied
+    in `version` override the corresponding template values.
+    When no template is used, `version` is required as usual.
+    """
+    sales_quotation_template_id: Optional[int] = None
+    version: Optional[SalesQuotationVersionCreate] = None
 
 
 class SalesQuotationUpdate(SalesQuotationBase):
@@ -135,6 +173,21 @@ class SalesQuotation(SalesQuotationBase):
         from_attributes = True
 
 
+class AddressDetail(BaseModel):
+    billing_street: Optional[str] = None
+    billing_zip_code: Optional[str] = None
+    billing_city: Optional[str] = None
+    billing_country: Optional[str] = None
+    billing_email: Optional[str] = None
+    shipping_street: Optional[str] = None
+    shipping_zip_code: Optional[str] = None
+    shipping_city: Optional[str] = None
+    shipping_country: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+
 class SalesQuotationDetail(SalesQuotationBase):
     """Single quotation with only the requested version attached."""
     id: int
@@ -142,6 +195,9 @@ class SalesQuotationDetail(SalesQuotationBase):
     password: Optional[str] = None
     last_note_at: Optional[str] = None
     version: Optional[SalesQuotationVersion] = None
+    customer_address: Optional[AddressDetail] = None
+    customer_contact: Optional[ContactDetail] = None
+    created_by_name: Optional[str] = None
 
     class Config:
         from_attributes = True
@@ -158,6 +214,8 @@ class SalesQuotationListItem(BaseModel):
     date_of_delivery: Optional[date] = None
     total_amount: float = 0
     has_unread_comments: bool = False
+    created_by_name: Optional[str] = None
+    is_accepted: bool = False
 
     class Config:
         from_attributes = True
@@ -173,6 +231,7 @@ class CustomerLookupRequest(BaseModel):
 
 class CustomerLookupResponse(BaseModel):
     quotation_id: int
+    sq_number: str
 
 
 class CustomerPasswordRequest(BaseModel):
@@ -192,6 +251,49 @@ class CustomerNoteCreate(BaseModel):
     note: str
 
 
+class ItemNoteUpdate(BaseModel):
+    """Simple payload to patch only the customer_note of a single item."""
+    note: Optional[str] = None
+
+
+class ItemNoteResponse(BaseModel):
+    id: int
+    group_id: int
+    sequence: int
+    nr: str
+    customer_note: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+
+# ───────────────────────────────────────────
+# Customer summary (for search / dropdowns)
+# ───────────────────────────────────────────
+class CustomerShippingAddress(BaseModel):
+    shipping_street: Optional[str] = None
+    shipping_zip_code: Optional[str] = None
+    shipping_city: Optional[str] = None
+    shipping_country: Optional[str] = None
+
+    class Config:
+        from_attributes = True
+
+
+class SalesQuotationCustomerSummary(BaseModel):
+    id: int
+    sq_number: str
+    customer_name: Optional[str] = None
+    shipping_address: Optional[CustomerShippingAddress] = None
+    created_by_name: Optional[str] = None
+    is_accepted: bool = False
+
+    class Config:
+        from_attributes = True
+
+
+
+
 # ───────────────────────────────────────────
 # Response wrappers
 # ───────────────────────────────────────────
@@ -200,3 +302,6 @@ SalesQuotationDetailResponse = ResponseBase[SalesQuotationDetail]
 SalesQuotationListResponse = ResponseBase[list[SalesQuotationListItem]]
 SalesQuotationVersionResponse = ResponseBase[SalesQuotationVersion]
 CustomerLookupDataResponse = ResponseBase[CustomerLookupResponse]
+ItemNoteUpdateResponse = ResponseBase[ItemNoteResponse]
+SalesQuotationCustomerSummaryResponse = ResponseBase[list[SalesQuotationCustomerSummary]]
+

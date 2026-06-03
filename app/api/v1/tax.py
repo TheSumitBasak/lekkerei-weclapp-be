@@ -1,4 +1,5 @@
-from fastapi import APIRouter, Depends, HTTPException
+from typing import Optional
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from app.db.session import get_db
 from app.models.tax import Tax
@@ -18,8 +19,13 @@ tax_router = APIRouter()
 
 
 @tax_router.get("/", response_model=TaxListResponse)
-def list_taxes(current_user: User = Depends(RequireAccess("/dashboard/settings/taxes")), db: Session = Depends(get_db)):
-    taxes = get_all_taxes(db)
+def list_taxes(
+    fields: Optional[str] = Query(None, description="Comma-separated column names, e.g. id,name,percentage"),
+    current_user: User = Depends(RequireAccess("/dashboard/settings/taxes")),
+    db: Session = Depends(get_db),
+):
+    field_list = [f.strip() for f in fields.split(",")] if fields else None
+    taxes = get_all_taxes(db, fields=field_list)
     return TaxListResponse(message="Taxes fetched successfully", data=taxes)
 
 

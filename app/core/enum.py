@@ -20,3 +20,7 @@ class Pickup(enum.Enum):
     PICKUP_08_00_TO_11_00 = "08:00_TO_11:00"
     DELIVERY_13_30_TO_17_00 = "13:30_TO_17:00"
     CUSTOM = "CUSTOM"
+
+class NumberRangeType(enum.Enum):
+    QUOTATIONS = "QUOTATIONS"
+    QUOTATION_TEMPLATES = "QUOTATION_TEMPLATES"

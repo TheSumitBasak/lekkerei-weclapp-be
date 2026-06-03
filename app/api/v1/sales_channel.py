@@ -1,4 +1,5 @@
-from fastapi import APIRouter, Depends, HTTPException
+from typing import Optional
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from app.db.session import get_db
 from app.models.sales_channel import SalesChannel
@@ -18,8 +19,13 @@ sales_channel_router = APIRouter()
 
 
 @sales_channel_router.get("/", response_model=SalesChannelListResponse)
-def list_sales_channels(current_user: User = Depends(RequireAccess("/dashboard/settings/sales-channels")), db: Session = Depends(get_db)):
-    sales_channels = get_all_sales_channels(db)
+def list_sales_channels(
+    fields: Optional[str] = Query(None, description="Comma-separated column names, e.g. id,name,is_bookmarked"),
+    current_user: User = Depends(RequireAccess("/dashboard/settings/sales-channels")),
+    db: Session = Depends(get_db),
+):
+    field_list = [f.strip() for f in fields.split(",")] if fields else None
+    sales_channels = get_all_sales_channels(db, fields=field_list)
     return SalesChannelListResponse(message="Sales channels fetched successfully", data=sales_channels)
 
 

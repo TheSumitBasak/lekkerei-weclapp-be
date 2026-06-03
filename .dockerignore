@@ -1,0 +1,44 @@
+# Virtual environment
+.venv/
+
+# Python cache
+__pycache__/
+*.pyc
+*.pyo
+*.pyd
+alembic/__pycache__/
+alembic/versions/__pycache__/
+
+# Environment files — passed at runtime via docker-compose env_file
+.env
+.env.*
+!.env.example
+
+# Firebase credentials — mounted as a volume at runtime
+.firebase/
+
+# Git
+.git/
+.gitignore
+
+# Docs / audit files
+*.md
+!README.md
+
+# IDEs
+.vscode/
+.idea/
+
+# OS
+.DS_Store
+Thumbs.db
+
+# Logs
+*.log
+
+# Test artefacts
+.coverage
+htmlcov/
+.pytest_cache/
+.mypy_cache/
+.ruff_cache/

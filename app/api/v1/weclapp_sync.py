@@ -209,30 +209,48 @@ def _sync_articles(db: Session) -> dict:
     return {"created": created, "updated": updated, "bom_items_synced": bom_created}
 
 
-def _build_address(weclapp_addresses: list, sequence: int) -> Address:
-    invoice_addr = next((a for a in weclapp_addresses if a.get("invoiceAddress")), None)
-    delivery_addr = next((a for a in weclapp_addresses if a.get("deliveryAddress")), None)
+def _street(addr: dict | None) -> str | None:
+    if not addr:
+        return None
+    parts = [addr.get("street1"), addr.get("street2")]
+    return " ".join(p for p in parts if p) or None
 
-    def street(addr):
-        if not addr:
-            return None
-        parts = [addr.get("street1"), addr.get("street2")]
-        return " ".join(p for p in parts if p) or None
 
-    return Address(
-        sequence=sequence,
-        billing_street=street(invoice_addr),
-        billing_zip_code=invoice_addr.get("zipcode") if invoice_addr else None,
-        billing_city=invoice_addr.get("city") if invoice_addr else None,
-        billing_country=invoice_addr.get("countryCode") if invoice_addr else None,
-        shipping_street=street(delivery_addr),
-        shipping_zip_code=delivery_addr.get("zipcode") if delivery_addr else None,
-        shipping_city=delivery_addr.get("city") if delivery_addr else None,
-        shipping_country=delivery_addr.get("countryCode") if delivery_addr else None,
-    )
+def _build_addresses_for_customer(weclapp_addresses: list, customer_id: int) -> list[Address]:
+    """Build one Address row per weclapp address entry.
+
+    A single weclapp address can be flagged as invoiceAddress, deliveryAddress,
+    or both.  We populate the corresponding billing/shipping columns accordingly
+    so that all address roles are preserved.
+    """
+    addresses = []
+    for seq, addr in enumerate(weclapp_addresses, start=1):
+        is_invoice = bool(addr.get("invoiceAddress"))
+        is_delivery = bool(addr.get("deliveryAddress"))
+
+        # Skip entries that carry no role at all
+        if not is_invoice and not is_delivery:
+            continue
+
+        addresses.append(Address(
+            customer_id=customer_id,
+            sequence=seq,
+            # Billing fields – populated when this entry acts as an invoice address
+            billing_street=_street(addr) if is_invoice else None,
+            billing_zip_code=addr.get("zipcode") if is_invoice else None,
+            billing_city=addr.get("city") if is_invoice else None,
+            billing_country=addr.get("countryCode") if is_invoice else None,
+            # Shipping fields – populated when this entry acts as a delivery address
+            shipping_street=_street(addr) if is_delivery else None,
+            shipping_zip_code=addr.get("zipcode") if is_delivery else None,
+            shipping_city=addr.get("city") if is_delivery else None,
+            shipping_country=addr.get("countryCode") if is_delivery else None,
+        ))
+    return addresses
 
 
 def _build_contact(party: dict, weclapp_addresses: list, sequence: int) -> Contact:
+    # Use the first invoice address for billing contact details (if any)
     invoice_addr = next((a for a in weclapp_addresses if a.get("invoiceAddress")), None)
     return Contact(
         sequence=sequence,
@@ -248,10 +266,18 @@ def _build_contact(party: dict, weclapp_addresses: list, sequence: int) -> Conta
 
 
 def _sync_customers(db: Session) -> dict:
-    items = weclapp_fetch_all("/party", extra_params={"customer-eq": "true"})
+    items = weclapp_fetch_all("/party", extra_params={"customer-eq": "true", "partyType-eq": "ORGANIZATION"})
     created = updated = 0
 
     for item in items:
+        contacts = item.get("contacts") or []
+        contact_ids = [f'"{i["id"]}"' for i in contacts]
+        ids_str = ", ".join(contact_ids) if contact_ids else ""
+        weclapp_contact_parties = (
+            weclapp_fetch_all("/party", extra_params={"filter": f'(id in [{ids_str}])'})
+            if ids_str
+            else []
+        )
         weclapp_id = int(item["id"])
         sales_channel_id = _resolve_sales_channel_id(db, item.get("customerSalesChannel"))
         customer = get_customer_by_weclapp_id(db, weclapp_id)
@@ -284,15 +310,21 @@ def _sync_customers(db: Session) -> dict:
         delete_contacts_for_customer(db, customer.id)
         delete_addresses_for_customer(db, customer.id)
 
-        contact = _build_contact(item, weclapp_addresses, sequence=1)
-        db.add(contact)
-        db.flush()
-        db.execute(insert(customer_contact).values(customer_id=customer.id, contact_id=contact.id))
+        # Create one Contact row per weclapp contact party; fall back to the
+        # main customer item itself when no separate contact parties exist.
+        parties_to_sync = weclapp_contact_parties if weclapp_contact_parties else [item]
+        for seq, party in enumerate(parties_to_sync, start=1):
+            contact = _build_contact(party, weclapp_addresses, sequence=seq)
+            db.add(contact)
+            db.flush()
+            db.execute(insert(customer_contact).values(customer_id=customer.id, contact_id=contact.id))
 
-        address = _build_address(weclapp_addresses, sequence=1)
-        db.add(address)
-        db.flush()
-        db.execute(insert(customer_address).values(customer_id=customer.id, address_id=address.id))
+        # Each weclapp address entry may act as invoice, delivery, or both –
+        # create one Address row per entry and link them all to the customer.
+        for addr_obj in _build_addresses_for_customer(weclapp_addresses, customer_id=customer.id):
+            db.add(addr_obj)
+            db.flush()
+            db.execute(insert(customer_address).values(customer_id=customer.id, address_id=addr_obj.id))
 
     db.commit()
     return {"created": created, "updated": updated}

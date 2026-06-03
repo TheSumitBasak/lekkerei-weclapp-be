@@ -1,6 +1,6 @@
 from app.db.session import Base
 from sqlalchemy import Column, Integer, String, Text
-from app.db.base_class import TimestampMixin
+from app.db.base import TimestampMixin
 
 class Unit(Base, TimestampMixin):
     __tablename__ = "units"

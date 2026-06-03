@@ -1,4 +1,4 @@
-from fastapi import APIRouter, Depends, HTTPException, UploadFile, File, Form
+from fastapi import APIRouter, Depends, HTTPException, Query, UploadFile, File, Form
 from sqlalchemy.orm import Session
 from typing import Optional, List
 from fastapi.concurrency import run_in_threadpool
@@ -76,6 +76,7 @@ async def upload_to_firebase(file: UploadFile) -> str:
         content,
         file.filename,
         file.content_type,
+        "events",
     )
     return url
 
@@ -110,10 +111,12 @@ async def handle_file_update(
 # =========================
 @event_router.get("/", response_model=EventListResponse)
 def list_events(
+    fields: Optional[str] = Query(None, description="Comma-separated column names, e.g. id,name,url1"),
     current_user: User = Depends(RequireAccess("/dashboard/settings/events")),
     db: Session = Depends(get_db),
 ):
-    events = get_all_events(db)
+    field_list = [f.strip() for f in fields.split(",")] if fields else None
+    events = get_all_events(db, fields=field_list)
     return EventListResponse(message="Events fetched successfully", data=events)
 
 

@@ -26,12 +26,26 @@ class ArticleSummary(BaseModel):
     id: int
     article_number: str
     name: str
-    is_active: bool
     description: Optional[str] = None
-    sales_bill_of_materials_items: list[SalesBomItem] = []
-    
+    article_type: Optional[str] = None
+
     class Config:
         from_attributes = True
 
 
 ArticleSummaryListResponse = ResponseBase[list[ArticleSummary]]
+
+
+class ArticleBomResponse(BaseModel):
+    """Flat BOM item returned for GET /articles/{id}/bom."""
+    id: int
+    sequence: Optional[int] = None
+    quantity: Optional[float] = None
+    child_article_id: Optional[int] = None
+    child_article: Optional[BomChildArticle] = None
+
+    class Config:
+        from_attributes = True
+
+
+ArticleBomListResponse = ResponseBase[list[ArticleBomResponse]]

@@ -1,7 +1,7 @@
 from app.api.dependencies import get_current_user
 from typing import Optional
 from sqlalchemy import insert, select
-from fastapi import APIRouter, Depends, HTTPException
+from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.orm import Session
 from app.db.session import get_db
 from app.models.user import User
@@ -9,6 +9,8 @@ from app.models.contact import Contact
 from app.models.address import Address
 from app.models.relationship import customer_contact, customer_address
 from app.schemas.customer import CustomerCreate, CustomerUpdate, CustomerResponse, CustomerListResponse, CustomerSummaryResponse
+from app.schemas.address import AddressListResponse
+from app.schemas.contact import ContactListResponse
 from app.crud.customer import get_customer_by_id, get_all_customers, create_customer, update_customer, delete_customer
 from app.models.customer import Customer
 from app.api.dependencies import RequireAccess
@@ -133,17 +135,19 @@ def list_customers_summary(
 
 @customer_router.get("/", response_model=CustomerListResponse)
 def list_customers(
-    current_user: User = Depends(RequireAccess("/customers")),
+    fields: Optional[str] = Query(None, description="Comma-separated column names, e.g. id,company,contacts"),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
-    customers = get_all_customers(db)
+    field_list = [f.strip() for f in fields.split(",")] if fields else None
+    customers = get_all_customers(db, fields=field_list)
     return CustomerListResponse(message="Customers fetched successfully", data=customers)
 
 
 @customer_router.get("/{id}", response_model=CustomerResponse)
 def get_customer(
     id: int,
-    current_user: User = Depends(RequireAccess("/customers")),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     customer = get_customer_by_id(db, id)
@@ -152,10 +156,48 @@ def get_customer(
     return CustomerResponse(message="Customer fetched successfully", data=customer)
 
 
+# ─────────────────────────────────────────
+# GET all addresses for a customer
+# ─────────────────────────────────────────
+@customer_router.get("/{id}/addresses", response_model=AddressListResponse)
+def get_customer_addresses(
+    id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Return all addresses linked to a customer, ordered by sequence."""
+    customer = get_customer_by_id(db, id)
+    if not customer:
+        raise HTTPException(status_code=404, detail="Customer not found")
+
+    linked = _get_linked_addresses(db, id)  # dict keyed by sequence
+    addresses = sorted(linked.values(), key=lambda a: a.sequence)
+    return AddressListResponse(message="Addresses fetched successfully", data=addresses)
+
+
+# ─────────────────────────────────────────
+# GET all contacts for a customer
+# ─────────────────────────────────────────
+@customer_router.get("/{id}/contacts", response_model=ContactListResponse)
+def get_customer_contacts(
+    id: int,
+    current_user: User = Depends(get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Return all contacts linked to a customer, ordered by sequence."""
+    customer = get_customer_by_id(db, id)
+    if not customer:
+        raise HTTPException(status_code=404, detail="Customer not found")
+
+    linked = _get_linked_contacts(db, id)  # dict keyed by sequence
+    contacts = sorted(linked.values(), key=lambda c: c.sequence)
+    return ContactListResponse(message="Contacts fetched successfully", data=contacts)
+
+
 @customer_router.post("/", response_model=CustomerResponse)
 def create(
     data: CustomerCreate,
-    current_user: User = Depends(RequireAccess("/customers")),
+    current_user: User = Depends(get_current_user),
     db: Session = Depends(get_db),
 ):
     primary_contact = next((c for c in data.contacts if c.sequence == 1), None)

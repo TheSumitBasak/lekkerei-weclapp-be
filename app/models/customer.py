@@ -4,7 +4,7 @@ from sqlalchemy import Text
 from sqlalchemy import ForeignKey
 from sqlalchemy import Integer
 from sqlalchemy.schema import Column
-from app.db.base_class import TimestampMixin
+from app.db.base import TimestampMixin
 from app.db.session import Base
 
 class Customer(Base, TimestampMixin):

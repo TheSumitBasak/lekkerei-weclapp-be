@@ -4,7 +4,7 @@ from sqlalchemy import ForeignKey
 from sqlalchemy import Integer
 from sqlalchemy.schema import Column
 from app.db.session import Base
-from app.db.base_class import TimestampMixin
+from app.db.base import TimestampMixin
 
 class Address(Base, TimestampMixin):
     __tablename__ = "addresses"
@@ -14,13 +14,13 @@ class Address(Base, TimestampMixin):
     sequence = Column(Integer, nullable=False)
     
     billing_street = Column(Text, nullable=True)
-    billing_zip_code = Column(String(10), nullable=True)
+    billing_zip_code = Column(String(30), nullable=True)
     billing_city = Column(Text, nullable=True)
     billing_country = Column(Text, nullable=True)
     billing_email = Column(String(100), nullable=True)
     
     shipping_street = Column(Text, nullable=True)
-    shipping_zip_code = Column(String(10), nullable=True)
+    shipping_zip_code = Column(String(30), nullable=True)
     shipping_city = Column(Text, nullable=True)
     shipping_country = Column(Text, nullable=True)
 

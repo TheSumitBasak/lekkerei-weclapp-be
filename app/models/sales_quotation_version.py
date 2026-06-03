@@ -9,7 +9,7 @@ from sqlalchemy import ForeignKey
 from sqlalchemy import String
 from sqlalchemy import Column
 from sqlalchemy import Integer
-from app.db.base_class import TimestampMixin
+from app.db.base import TimestampMixin
 from app.db.session import Base
 class SalesQuotationVersion(Base, TimestampMixin):
     __tablename__ = "sales_quotation_versions"
@@ -48,8 +48,14 @@ class SalesQuotationVersion(Base, TimestampMixin):
     pickup = Column(Enum(Pickup), nullable=True)
     pickup_date = Column(Date, nullable=True)
     pickup_time = Column(String(10), nullable=True)
+
+    address_id = Column(Integer, ForeignKey("addresses.id"), nullable=True)
+    is_billing = Column(Boolean, default=False)
+    contact_id = Column(Integer, ForeignKey("contacts.id"), nullable=True)
     
     event = relationship("Event", foreign_keys=[event_id])
     sales_channel = relationship("SalesChannel", foreign_keys=[sales_channel_id])
     quotation = relationship("SalesQuotation", foreign_keys=[quotation_id], back_populates="versions")
     groups = relationship("SalesQuotationGroup", back_populates="version", cascade="all, delete-orphan")
+    address = relationship("Address", foreign_keys=[address_id])
+    contact = relationship("Contact", foreign_keys=[contact_id])

@@ -2,7 +2,7 @@ from sqlalchemy import Enum
 from app.core.enum import ArticleType
 from app.db.session import Base
 from sqlalchemy import Column, Integer, String, Float, Boolean, Text, Date, ForeignKey, JSON
-from app.db.base_class import TimestampMixin
+from app.db.base import TimestampMixin
 from sqlalchemy.orm import relationship
 
 class Article(Base, TimestampMixin):

@@ -1,7 +1,7 @@
 from sqlalchemy import Text
 from app.db.session import Base
 from sqlalchemy import Column, Integer, String
-from app.db.base_class import TimestampMixin
+from app.db.base import TimestampMixin
 
 class Event(Base, TimestampMixin):
     __tablename__ = 'events'
