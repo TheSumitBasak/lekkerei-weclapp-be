@@ -1,42 +1,37 @@
 from typing import Optional
+from sqlalchemy import select
 from sqlalchemy.orm import Session, load_only, selectinload
 from app.models.customer import Customer
 from app.utils.query_fields import fields_to_load_only
 
 
 def get_customer_by_id(db: Session, id: int) -> Customer:
-    return (
-        db.query(Customer)
+    return db.execute(
+        select(Customer)
         .options(
             selectinload(Customer.contacts),
             selectinload(Customer.addresses),
         )
-        .filter(Customer.id == id)
-        .first()
-    )
+        .where(Customer.id == id)
+    ).scalar_one_or_none()
 
 
 def get_customer_by_weclapp_id(db: Session, weclapp_id: int) -> Customer:
-    return db.query(Customer).filter(Customer.weclapp_id == weclapp_id).first()
+    return db.execute(select(Customer).where(Customer.weclapp_id == weclapp_id)).scalar_one_or_none()
 
 
 def get_all_customers(db: Session, fields: Optional[list[str]] = None) -> list[Customer]:
-    """
-    fields: optional list of column names to load (e.g. ["id", "company"]).
-            Pass "contacts" or "addresses" to include those relationships.
-            Defaults to loading only what the Customer response schema needs.
-    """
-    query = db.query(Customer)
+    stmt = select(Customer)
     if fields:
         opt = fields_to_load_only(Customer, fields)
         if opt:
-            query = query.options(opt)
+            stmt = stmt.options(opt)
         if "contacts" in fields:
-            query = query.options(selectinload(Customer.contacts))
+            stmt = stmt.options(selectinload(Customer.contacts))
         if "addresses" in fields:
-            query = query.options(selectinload(Customer.addresses))
+            stmt = stmt.options(selectinload(Customer.addresses))
     else:
-        query = query.options(
+        stmt = stmt.options(
             load_only(
                 Customer.id,
                 Customer.company,
@@ -48,7 +43,7 @@ def get_all_customers(db: Session, fields: Optional[list[str]] = None) -> list[C
             selectinload(Customer.contacts),
             selectinload(Customer.addresses),
         )
-    return query.all()
+    return db.execute(stmt).scalars().all()
 
 
 def create_customer(db: Session, customer: Customer) -> Customer:

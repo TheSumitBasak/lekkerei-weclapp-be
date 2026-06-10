@@ -1,26 +1,27 @@
-from sqlalchemy import Index
-import bcrypt
-from sqlalchemy import Column, Integer, String, DateTime, event, inspect
-from sqlalchemy.orm import relationship
+from sqlalchemy import Index, Integer, String, DateTime, event, inspect
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.session import Base
 from app.db.base import TimestampMixin
+from datetime import datetime
+from typing import Optional, TYPE_CHECKING
+import bcrypt
+
+if TYPE_CHECKING:
+    from app.models.access import Access
 
 
 class User(Base, TimestampMixin):
     __tablename__ = "users"
 
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    first_name = Column(String(50), nullable=False)
-    last_name = Column(String(50), nullable=False)
-    email = Column(String(100), nullable=False, unique=True)
-    password = Column(String(255), nullable=False)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    first_name: Mapped[str] = mapped_column(String(50), nullable=False)
+    last_name: Mapped[str] = mapped_column(String(50), nullable=False)
+    email: Mapped[str] = mapped_column(String(100), nullable=False, unique=True)
+    password: Mapped[str] = mapped_column(String(255), nullable=False)
+    reset_password_token: Mapped[Optional[str]] = mapped_column(String(255))
+    reset_password_token_expires_at: Mapped[Optional[datetime]] = mapped_column(DateTime)
 
-    # Reset password
-    reset_password_token = Column(String(255), nullable=True)
-    reset_password_token_expires_at = Column(DateTime, nullable=True)
-
-    # Relationships
-    accesses = relationship("Access", secondary="user_access")
+    accesses: Mapped[list["Access"]] = relationship("Access", secondary="user_access")
 
     __table_args__ = (
         Index("idx_user_email_hash", "email", mysql_using="hash"),

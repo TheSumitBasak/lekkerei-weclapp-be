@@ -1,33 +1,28 @@
-from sqlalchemy import Boolean
-from sqlalchemy import Text
-from sqlalchemy import Float
-from sqlalchemy import ForeignKey
-from sqlalchemy.orm import relationship
-from sqlalchemy import String
-from sqlalchemy import Integer
-from sqlalchemy import Column
+from sqlalchemy import Boolean, Text, Float, ForeignKey, String, Integer
+from sqlalchemy.orm import Mapped, mapped_column, relationship
 from app.db.base import TimestampMixin
 from app.db.session import Base
+from typing import Optional, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from app.models.sales_quotation_group import SalesQuotationGroup
+    from app.models.article import Article
+
 
 class SalesQuotationItems(Base, TimestampMixin):
     __tablename__ = "sales_quotation_items"
 
-    id = Column(Integer, autoincrement=True, primary_key=True)
-    group_id = Column(Integer, ForeignKey("sales_quotation_groups.id", ondelete="CASCADE"))
-    
-    sequence = Column(Integer, nullable=False)
-    nr = Column(String(10), nullable=False)
+    id: Mapped[int] = mapped_column(Integer, autoincrement=True, primary_key=True)
+    group_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("sales_quotation_groups.id", ondelete="CASCADE"))
+    sequence: Mapped[int] = mapped_column(Integer, nullable=False)
+    nr: Mapped[str] = mapped_column(String(10), nullable=False)
+    quantity: Mapped[Optional[float]] = mapped_column(Float, default=0)
+    price: Mapped[Optional[float]] = mapped_column(Float, default=0)
+    discount: Mapped[Optional[float]] = mapped_column(Float, default=0)
+    tax: Mapped[Optional[float]] = mapped_column(Float, default=0)
+    is_child: Mapped[Optional[bool]] = mapped_column(Boolean, default=False)
+    article_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("articles.id"))
+    customer_note: Mapped[Optional[str]] = mapped_column(Text)
 
-    quantity= Column(Float, default=0)
-    price = Column(Float, default=0)
-    discount = Column(Float, default=0)
-    tax = Column(Float, default=0)
-
-    is_child = Column(Boolean, default=False)
-
-    article_id = Column(Integer, ForeignKey("articles.id"))
-
-    customer_note = Column(Text, nullable=True)
-    
-    group = relationship("SalesQuotationGroup", foreign_keys=[group_id], back_populates="items")
-    article = relationship("Article", foreign_keys=[article_id])
+    group: Mapped[Optional["SalesQuotationGroup"]] = relationship("SalesQuotationGroup", foreign_keys=[group_id], back_populates="items")
+    article: Mapped[Optional["Article"]] = relationship("Article", foreign_keys=[article_id])

@@ -1,6 +1,6 @@
 from datetime import datetime
 from typing import Optional
-from sqlalchemy import func, case, desc, asc
+from sqlalchemy import select, update, func, case, desc, asc
 from sqlalchemy.orm import Session, joinedload, selectinload
 
 from app.models.sales_quotation import SalesQuotation
@@ -33,20 +33,18 @@ def get_next_sq_number(db: Session) -> str:
       transaction; flushing here is enough to keep the increment visible
       inside the same transaction.
     """
-    nr = (
-        db.query(NumberRange)
-        .filter(NumberRange.name == NumberRangeType.QUOTATIONS)
-        .with_for_update()          # row-level lock – blocks concurrent callers
-        .first()
-    )
+    nr = db.execute(
+        select(NumberRange)
+        .where(NumberRange.name == NumberRangeType.QUOTATIONS)
+        .with_for_update()
+    ).scalar_one_or_none()
 
     if nr is None:
         # Fallback: derive number from existing quotations
-        count = db.query(func.count(SalesQuotation.id)).scalar() or 0
+        count = db.execute(select(func.count(SalesQuotation.id))).scalar() or 0
         num = count + 1
         prefix = "SQ"
     else:
-        # Determine starting point
         if nr.current_number:
             try:
                 num = int(nr.current_number) + 1
@@ -56,8 +54,6 @@ def get_next_sq_number(db: Session) -> str:
             num = int(nr.start_number or "1")
 
         prefix = (nr.prefix or "SQ").rstrip("/")
-
-        # Persist the new counter value within the ongoing transaction
         nr.current_number = str(num)
         db.flush()
 
@@ -68,8 +64,8 @@ def get_next_sq_number(db: Session) -> str:
 # Basic CRUD
 # ───────────────────────────────────────────
 def get_quotation_by_id(db: Session, id: int) -> SalesQuotation:
-    return (
-        db.query(SalesQuotation)
+    return db.execute(
+        select(SalesQuotation)
         .options(
             joinedload(SalesQuotation.versions)
             .joinedload(SalesQuotationVersion.groups)
@@ -79,22 +75,20 @@ def get_quotation_by_id(db: Session, id: int) -> SalesQuotation:
             joinedload(SalesQuotation.customer).selectinload(Customer.contacts),
             joinedload(SalesQuotation.created_by),
         )
-        .filter(SalesQuotation.id == id)
-        .first()
-    )
+        .where(SalesQuotation.id == id)
+    ).scalar_one_or_none()
 
 
 def get_quotation_by_sq_number(db: Session, sq_number: str) -> SalesQuotation:
     """Eager-load customer and created_by to prevent lazy SELECT per attribute access."""
-    return (
-        db.query(SalesQuotation)
+    return db.execute(
+        select(SalesQuotation)
         .options(
             joinedload(SalesQuotation.customer),
             joinedload(SalesQuotation.created_by),
         )
-        .filter(SalesQuotation.sq_number == sq_number)
-        .first()
-    )
+        .where(SalesQuotation.sq_number == sq_number)
+    ).scalar_one_or_none()
 
 
 def create_quotation(db: Session, quotation: SalesQuotation) -> SalesQuotation:
@@ -135,7 +129,7 @@ def get_all_quotations(
     """
     # sub-query: latest version per quotation
     latest_version_sq = (
-        db.query(
+        select(
             SalesQuotationVersion.quotation_id,
             func.max(SalesQuotationVersion.version_number).label("max_ver"),
         )
@@ -144,7 +138,7 @@ def get_all_quotations(
     )
 
     latest_version = (
-        db.query(SalesQuotationVersion)
+        select(SalesQuotationVersion)
         .join(
             latest_version_sq,
             (SalesQuotationVersion.quotation_id == latest_version_sq.c.quotation_id)
@@ -155,7 +149,7 @@ def get_all_quotations(
 
     # sub-query: total amount per version
     total_amount_sq = (
-        db.query(
+        select(
             SalesQuotationGroup.version_id,
             func.coalesce(
                 func.sum(
@@ -172,8 +166,8 @@ def get_all_quotations(
         .subquery()
     )
 
-    query = (
-        db.query(
+    stmt = (
+        select(
             SalesQuotation.id,
             SalesQuotation.is_accepted,
             SalesQuotation.sq_number,
@@ -193,20 +187,20 @@ def get_all_quotations(
 
     # ── filters ──
     if search_customer:
-        query = query.filter(Customer.company.ilike(f"%{search_customer}%"))
+        stmt = stmt.where(Customer.company.ilike(f"%{search_customer}%"))
     if search_sq_number:
-        query = query.filter(SalesQuotation.sq_number.ilike(f"%{search_sq_number}%"))
+        stmt = stmt.where(SalesQuotation.sq_number.ilike(f"%{search_sq_number}%"))
     if search_date_of_delivery:
-        query = query.filter(latest_version.c.date_of_delivery == search_date_of_delivery)
+        stmt = stmt.where(latest_version.c.date_of_delivery == search_date_of_delivery)
 
     # ── ordering ──
     if sort_by_total == "asc":
-        query = query.order_by(asc("total_amount"))
+        stmt = stmt.order_by(asc("total_amount"))
     elif sort_by_total == "desc":
-        query = query.order_by(desc("total_amount"))
+        stmt = stmt.order_by(desc("total_amount"))
     else:
         # default: unread comments first, then newest
-        query = query.order_by(
+        stmt = stmt.order_by(
             desc(
                 case(
                     (latest_version.c.has_new_customer_note == True, 1),  # noqa
@@ -221,8 +215,8 @@ def get_all_quotations(
             SalesQuotation.id.desc(),
         )
 
-    windowed_query = query.add_columns(func.count().over().label("total_count"))
-    rows = windowed_query.offset((page - 1) * page_size).limit(page_size).all()
+    windowed = stmt.add_columns(func.count().over().label("total_count"))
+    rows = db.execute(windowed.offset((page - 1) * page_size).limit(page_size)).all()
 
     total_count = rows[0].total_count if rows else 0
     results = []
@@ -247,39 +241,37 @@ def get_all_quotations(
 # Version helpers
 # ───────────────────────────────────────────
 def get_version_by_id(db: Session, version_id: int) -> SalesQuotationVersion:
-    return (
-        db.query(SalesQuotationVersion)
+    return db.execute(
+        select(SalesQuotationVersion)
         .options(
             joinedload(SalesQuotationVersion.groups)
             .joinedload(SalesQuotationGroup.items)
             .joinedload(SalesQuotationItems.article),
             joinedload(SalesQuotationVersion.contact),
         )
-        .filter(SalesQuotationVersion.id == version_id)
-        .first()
-    )
+        .where(SalesQuotationVersion.id == version_id)
+    ).scalar_one_or_none()
 
 
 def get_version_by_number(db: Session, quotation_id: int, version_number: int) -> SalesQuotationVersion:
-    return (
-        db.query(SalesQuotationVersion)
+    return db.execute(
+        select(SalesQuotationVersion)
         .options(
             joinedload(SalesQuotationVersion.groups)
             .joinedload(SalesQuotationGroup.items)
             .joinedload(SalesQuotationItems.article),
             joinedload(SalesQuotationVersion.contact),
         )
-        .filter(
+        .where(
             SalesQuotationVersion.quotation_id == quotation_id,
             SalesQuotationVersion.version_number == version_number,
         )
-        .first()
-    )
+    ).scalar_one_or_none()
 
 
 def get_latest_version(db: Session, quotation_id: int) -> SalesQuotationVersion:
-    return (
-        db.query(SalesQuotationVersion)
+    return db.execute(
+        select(SalesQuotationVersion)
         .options(
             joinedload(SalesQuotationVersion.groups)
             .joinedload(SalesQuotationGroup.items)
@@ -287,29 +279,27 @@ def get_latest_version(db: Session, quotation_id: int) -> SalesQuotationVersion:
             joinedload(SalesQuotationVersion.event),
             joinedload(SalesQuotationVersion.contact),
         )
-        .filter(
+        .where(
             SalesQuotationVersion.quotation_id == quotation_id,
             SalesQuotationVersion.is_latest_version == True,  # noqa: E712
         )
-        .first()
-    )
+    ).scalar_one_or_none()
 
 
 def get_published_version(db: Session, quotation_id: int) -> SalesQuotationVersion:
-    return (
-        db.query(SalesQuotationVersion)
+    return db.execute(
+        select(SalesQuotationVersion)
         .options(
             joinedload(SalesQuotationVersion.groups)
             .joinedload(SalesQuotationGroup.items)
             .joinedload(SalesQuotationItems.article),
             joinedload(SalesQuotationVersion.contact),
         )
-        .filter(
+        .where(
             SalesQuotationVersion.quotation_id == quotation_id,
             SalesQuotationVersion.is_published == True,  # noqa: E712
         )
-        .first()
-    )
+    ).scalar_one_or_none()
 
 
 def create_version_from_source(db: Session, quotation_id: int, source_version: SalesQuotationVersion) -> SalesQuotationVersion:
@@ -318,10 +308,14 @@ def create_version_from_source(db: Session, quotation_id: int, source_version: S
     Sets old latest to is_latest_version=False.
     """
     # un-flag current latest
-    db.query(SalesQuotationVersion).filter(
-        SalesQuotationVersion.quotation_id == quotation_id,
-        SalesQuotationVersion.is_latest_version == True,  # noqa: E712
-    ).update({"is_latest_version": False})
+    db.execute(
+        update(SalesQuotationVersion)
+        .where(
+            SalesQuotationVersion.quotation_id == quotation_id,
+            SalesQuotationVersion.is_latest_version == True,  # noqa: E712
+        )
+        .values(is_latest_version=False)
+    )
 
     new_version = SalesQuotationVersion(
         quotation_id=quotation_id,
@@ -557,8 +551,8 @@ def lookup_quotation_for_customer(db: Session, event_name: str, customer_name: s
     Find a quotation by matching event name and customer company.
     Requires the latest version to be linked to the named event and the quotation to be linked to the named customer.
     """
-    return (
-        db.query(SalesQuotation)
+    return db.execute(
+        select(SalesQuotation)
         .join(Customer, SalesQuotation.customer_id == Customer.id)
         .join(
             SalesQuotationVersion,
@@ -566,13 +560,11 @@ def lookup_quotation_for_customer(db: Session, event_name: str, customer_name: s
             & (SalesQuotationVersion.is_latest_version == True),  # noqa: E712
         )
         .join(Event, SalesQuotationVersion.event_id == Event.id)
-        .filter(
+        .where(
             Customer.company.ilike(f"{customer_name}%"),
             Event.name.ilike(f"{event_name}%"),
         )
-        .first()
-    )
-
+    ).scalar_one_or_none()
 
 
 # ───────────────────────────────────────────

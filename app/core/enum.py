@@ -10,6 +10,9 @@ class ArticleType(enum.Enum):
     SERVICE_QUOTA = "SERVICE_QUOTA"
     SHIPPING_COST = "SHIPPING_COST"
     STORABLE = "STORABLE"
+    SUPPLY_SOURCE = "SUPPLY_SOURCE"
+    STOCKABLE = "STOCKABLE"
+    VARIANT = "VARIANT"
 
 class QuotationStatus(enum.Enum):
     DRAFT = "DRAFT"

@@ -18,3 +18,15 @@ from .number_range import NumberRange
 from .sales_quotation_template import SalesQuotationTemplate
 from .sales_quotation_group_template import SalesQuotationGroupTemplate
 from .sales_quotation_items_template import SalesQuotationItemsTemplate
+from .supplier import Supplier
+from .additives import Additives
+from .allergen import Allergen
+from .article_category import ArticleCategory
+from .article_production_items import ArticleProductionItems
+from .article_production_steps import ArticleProductionStep
+from .article_tags import ArticleTags
+from .merchandise_category import MerchandiseCategory
+from .sales_price_tax_items import SalesPriceTaxItems
+from .sales_price_taxes import SalesPriceTaxes
+from .supplier_source import SupplierSource
+from .webshop_category import WebshopCategory

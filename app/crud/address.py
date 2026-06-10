@@ -5,13 +5,12 @@ from app.models.relationship import customer_address
 
 
 def get_address_by_id(db: Session, id: int) -> Address:
-    return db.query(Address).filter(Address.id == id).first()
+    return db.execute(select(Address).where(Address.id == id)).scalar_one_or_none()
 
 
 def get_all_addresses(db: Session) -> list[Address]:
-    return (
-        db.query(Address)
-        .options(
+    return db.execute(
+        select(Address).options(
             load_only(
                 Address.id,
                 Address.sequence,
@@ -26,8 +25,7 @@ def get_all_addresses(db: Session) -> list[Address]:
                 Address.shipping_country,
             )
         )
-        .all()
-    )
+    ).scalars().all()
 
 
 def create_address(db: Session, address: Address) -> Address:
@@ -50,18 +48,15 @@ def delete_address(db: Session, address: Address) -> Address:
 
 
 def delete_addresses_for_customer(db: Session, customer_id: int) -> None:
-    address_ids = [
-        row[0]
-        for row in db.execute(
-            select(customer_address.c.address_id).where(
-                customer_address.c.customer_id == customer_id
-            )
-        ).fetchall()
-    ]
+    address_ids = db.execute(
+        select(customer_address.c.address_id).where(
+            customer_address.c.customer_id == customer_id
+        )
+    ).scalars().all()
     db.execute(
         customer_address.delete().where(customer_address.c.customer_id == customer_id)
     )
     for aid in address_ids:
-        address = db.query(Address).filter(Address.id == aid).first()
+        address = db.execute(select(Address).where(Address.id == aid)).scalar_one_or_none()
         if address:
             db.delete(address)

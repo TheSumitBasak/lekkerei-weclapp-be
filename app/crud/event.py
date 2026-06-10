@@ -1,4 +1,5 @@
 from typing import Optional
+from sqlalchemy import select
 from sqlalchemy.orm import Session, load_only
 from app.models.events import Event
 from app.utils.query_fields import fields_to_load_only
@@ -12,24 +13,20 @@ def create_event(db: Session, event: Event) -> Event:
 
 
 def get_event_by_id(db: Session, id: int) -> Event:
-    return db.query(Event).filter(Event.id == id).first()
+    return db.execute(select(Event).where(Event.id == id)).scalar_one_or_none()
 
 
 def get_all_events(db: Session, fields: Optional[list[str]] = None) -> list[Event]:
-    """
-    fields: optional list of Event column names to load.
-            Defaults to loading only what Event response schema needs.
-    """
-    query = db.query(Event)
+    stmt = select(Event)
     if fields:
         opt = fields_to_load_only(Event, fields)
         if opt:
-            query = query.options(opt)
+            stmt = stmt.options(opt)
     else:
-        query = query.options(
+        stmt = stmt.options(
             load_only(Event.id, Event.name, Event.url1, Event.url2, Event.url3, Event.url4)
         )
-    return query.all()
+    return db.execute(stmt).scalars().all()
 
 
 def update_event(db: Session, event: Event) -> Event:

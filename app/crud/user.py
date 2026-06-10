@@ -1,47 +1,37 @@
 from typing import Optional
+from sqlalchemy import select
 from sqlalchemy.orm import Session, load_only, selectinload
 from app.models.user import User
 from app.utils.query_fields import fields_to_load_only
 
 
 def get_all_users(db: Session, fields: Optional[list[str]] = None) -> list[User]:
-    """
-    fields: optional list of User column names to load (e.g. ["id", "email"]).
-            Include "accesses" to load access relationships.
-            Defaults to loading only what UserResponse schema needs (excludes password).
-    """
-    query = db.query(User)
+    stmt = select(User)
     if fields:
         opt = fields_to_load_only(User, fields)
         if opt:
-            query = query.options(opt)
+            stmt = stmt.options(opt)
         if "accesses" in fields:
-            query = query.options(selectinload(User.accesses))
+            stmt = stmt.options(selectinload(User.accesses))
     else:
-        query = query.options(
-            load_only(
-                User.id,
-                User.first_name,
-                User.last_name,
-                User.email,
-            ),
+        stmt = stmt.options(
+            load_only(User.id, User.first_name, User.last_name, User.email),
             selectinload(User.accesses),
         )
-    return query.all()
+    return db.execute(stmt).scalars().all()
 
 
 def get_user_by_id(db: Session, id: int) -> User:
-    return (
-        db.query(User)
+    return db.execute(
+        select(User)
         .options(selectinload(User.accesses))
-        .filter(User.id == id)
-        .first()
-    )
+        .where(User.id == id)
+    ).scalar_one_or_none()
 
 
 def get_user_by_email(db: Session, email: str) -> User:
     # intentionally loads all columns (password needed for authentication)
-    return db.query(User).filter(User.email == email).first()
+    return db.execute(select(User).where(User.email == email)).scalar_one_or_none()
 
 
 def create_user(db: Session, user: User) -> User:

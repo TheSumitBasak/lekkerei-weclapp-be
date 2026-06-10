@@ -1,26 +1,27 @@
-from sqlalchemy.orm import relationship
-from sqlalchemy import String
-from sqlalchemy import Text
-from sqlalchemy import ForeignKey
-from sqlalchemy import Integer
-from sqlalchemy.schema import Column
+from sqlalchemy.orm import Mapped, mapped_column, relationship
+from sqlalchemy import String, Text, ForeignKey, Integer
 from app.db.base import TimestampMixin
 from app.db.session import Base
+from typing import Optional, TYPE_CHECKING
+
+if TYPE_CHECKING:
+    from app.models.address import Address
+    from app.models.contact import Contact
+    from app.models.user import User
+
 
 class Customer(Base, TimestampMixin):
     __tablename__ = "customers"
 
-    id = Column(Integer, primary_key=True, autoincrement=True)
-    weclapp_id = Column(Integer, unique=True, nullable=False)
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    weclapp_id: Mapped[int] = mapped_column(Integer, unique=True, nullable=False)
+    company: Mapped[str] = mapped_column(Text, nullable=False)
+    email: Mapped[Optional[str]] = mapped_column(String(100))
+    website: Mapped[Optional[str]] = mapped_column(Text)
+    responsible_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
+    internal_note: Mapped[Optional[str]] = mapped_column(Text)
+    sales_channel_id: Mapped[Optional[int]] = mapped_column(Integer, ForeignKey("sales_channels.id", ondelete="SET NULL"))
 
-    company = Column(Text, nullable=False)
-    email = Column(String(100), nullable=True)
-    website = Column(Text, nullable=True)
-    responsible_id = Column(Integer, ForeignKey("users.id", ondelete="SET NULL"))
-
-    internal_note = Column(Text, nullable=True)
-    sales_channel_id = Column(Integer, ForeignKey("sales_channels.id", ondelete="SET NULL"))
-
-    addresses = relationship("Address", back_populates="customer")
-    contacts = relationship("Contact", back_populates="customer")
-    responsible = relationship("User", foreign_keys=[responsible_id])
+    addresses: Mapped[list["Address"]] = relationship("Address", back_populates="customer")
+    contacts: Mapped[list["Contact"]] = relationship("Contact", back_populates="customer")
+    responsible: Mapped[Optional["User"]] = relationship("User", foreign_keys=[responsible_id])

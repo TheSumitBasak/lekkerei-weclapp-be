@@ -1,4 +1,4 @@
-from sqlalchemy import func
+from sqlalchemy import select, func
 from sqlalchemy.orm import Session, joinedload
 
 from app.models.sales_quotation_template import SalesQuotationTemplate
@@ -12,15 +12,14 @@ from app.core.enum import NumberRangeType
 # SQT Number (uses NumberRange + row-level lock)
 # ───────────────────────────────────────────
 def get_next_sqt_number(db: Session) -> str:
-    nr = (
-        db.query(NumberRange)
-        .filter(NumberRange.name == NumberRangeType.QUOTATION_TEMPLATES)
+    nr = db.execute(
+        select(NumberRange)
+        .where(NumberRange.name == NumberRangeType.QUOTATION_TEMPLATES)
         .with_for_update()
-        .first()
-    )
+    ).scalar_one_or_none()
 
     if nr is None:
-        count = db.query(func.count(SalesQuotationTemplate.id)).scalar() or 0
+        count = db.execute(select(func.count(SalesQuotationTemplate.id))).scalar() or 0
         num = count + 1
         prefix = "SQT"
     else:
@@ -43,21 +42,22 @@ def get_next_sqt_number(db: Session) -> str:
 # Queries
 # ───────────────────────────────────────────
 def get_template_by_id(db: Session, id: int) -> SalesQuotationTemplate:
-    return (
-        db.query(SalesQuotationTemplate)
+    return db.execute(
+        select(SalesQuotationTemplate)
         .options(
             joinedload(SalesQuotationTemplate.groups)
             .joinedload(SalesQuotationGroupTemplate.items)
             .joinedload(SalesQuotationItemsTemplate.article)
         )
-        .filter(SalesQuotationTemplate.id == id)
-        .first()
-    )
+        .where(SalesQuotationTemplate.id == id)
+    ).scalar_one_or_none()
 
 
 def get_template_by_id_flat(db: Session, id: int) -> SalesQuotationTemplate:
     """Return template row only — no relationship loading."""
-    return db.query(SalesQuotationTemplate).filter(SalesQuotationTemplate.id == id).first()
+    return db.execute(
+        select(SalesQuotationTemplate).where(SalesQuotationTemplate.id == id)
+    ).scalar_one_or_none()
 
 
 def update_template(db: Session, template: SalesQuotationTemplate) -> SalesQuotationTemplate:
