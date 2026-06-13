@@ -1,6 +1,12 @@
+import logging
 from app.api.v1.number_range import number_range_router
 from contextlib import asynccontextmanager
 from fastapi import FastAPI
+
+logging.basicConfig(
+    level=logging.INFO,
+    format="%(asctime)s %(levelname)s %(name)s: %(message)s",
+)
 from starlette.middleware.cors import CORSMiddleware
 from app.api.v1.router import router as v1_router
 from app.api.v1.auth import auth_router

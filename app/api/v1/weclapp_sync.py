@@ -1,7 +1,11 @@
-from fastapi import APIRouter, Depends, HTTPException
+import logging
+from concurrent.futures import ThreadPoolExecutor, as_completed
+from fastapi import APIRouter, BackgroundTasks, Depends, HTTPException
 from sqlalchemy import insert
 from sqlalchemy.orm import Session
-from app.db.session import get_db
+from app.db.session import SessionLocal, get_db
+
+CUSTOMER_SYNC_CONCURRENCY = 20
 from app.models.tax import Tax
 from app.models.unit import Unit
 from app.models.sales_channel import SalesChannel
@@ -23,6 +27,8 @@ from app.crud.article import get_article_by_weclapp_id
 from app.crud.customer import get_customer_by_weclapp_id
 from app.crud.contact import delete_contacts_for_customer
 from app.crud.address import delete_addresses_for_customer
+
+logger = logging.getLogger(__name__)
 
 weclapp_sync_router = APIRouter()
 
@@ -48,8 +54,10 @@ def _sync_taxes(db: Session) -> dict:
 
 
 def _sync_sales_channels(db: Session) -> dict:
+    logger.info("Syncing sales channels from Weclapp...")
     raw = weclapp_get("/salesChannel/activeSalesChannels")
     items = raw.get("result", [])
+    logger.info("Fetched %d sales channel(s) from Weclapp", len(items))
     created = updated = 0
     for item in items:
         weclapp_key = item.get("key")
@@ -63,6 +71,7 @@ def _sync_sales_channels(db: Session) -> dict:
             db.add(SalesChannel(weclapp_key=weclapp_key, name=item.get("name")))
             created += 1
     db.commit()
+    logger.info("Sales channels sync done: created=%d, updated=%d", created, updated)
     return {"created": created, "updated": updated}
 
 
@@ -265,20 +274,21 @@ def _build_contact(party: dict, weclapp_addresses: list, sequence: int) -> Conta
     )
 
 
-def _sync_customers(db: Session) -> dict:
-    items = weclapp_fetch_all("/party", extra_params={"customer-eq": "true", "partyType-eq": "ORGANIZATION"})
-    created = updated = 0
+def _process_single_customer(item: dict, idx: int, total: int, contact_parties_map: dict) -> str:
+    """Process one customer in its own DB session. Returns 'created' or 'updated'."""
+    weclapp_id = int(item["id"])
+    company_name = item.get("company") or item.get("lastName") or f"id={weclapp_id}"
+    logger.info("[%d/%d] Processing customer weclapp_id=%d (%s)", idx, total, weclapp_id, company_name)
 
-    for item in items:
-        contacts = item.get("contacts") or []
-        contact_ids = [f'"{i["id"]}"' for i in contacts]
-        ids_str = ", ".join(contact_ids) if contact_ids else ""
-        weclapp_contact_parties = (
-            weclapp_fetch_all("/party", extra_params={"filter": f'(id in [{ids_str}])'})
-            if ids_str
-            else []
-        )
-        weclapp_id = int(item["id"])
+    contacts = item.get("contacts") or []
+    weclapp_contact_parties = [
+        contact_parties_map[c["id"]]
+        for c in contacts
+        if c["id"] in contact_parties_map
+    ]
+
+    db = SessionLocal()
+    try:
         sales_channel_id = _resolve_sales_channel_id(db, item.get("customerSalesChannel"))
         customer = get_customer_by_weclapp_id(db, weclapp_id)
 
@@ -289,7 +299,8 @@ def _sync_customers(db: Session) -> dict:
             customer.internal_note = item.get("customerInternalNote", customer.internal_note)
             if sales_channel_id:
                 customer.sales_channel_id = sales_channel_id
-            updated += 1
+            action = "updated"
+            logger.info("  [%d] Updated existing customer id=%d", weclapp_id, customer.id)
         else:
             customer = Customer(
                 weclapp_id=weclapp_id,
@@ -300,34 +311,129 @@ def _sync_customers(db: Session) -> dict:
                 sales_channel_id=sales_channel_id,
             )
             db.add(customer)
-            db.flush()  # get customer.id before linking
-            created += 1
+            db.flush()
+            action = "created"
+            logger.info("  [%d] Created new customer id=%d", weclapp_id, customer.id)
 
         db.flush()
 
-        # Replace contacts and addresses for this customer
         weclapp_addresses = item.get("addresses", [])
+        logger.info("  [%d] Replacing contacts and addresses (addresses=%d)", weclapp_id, len(weclapp_addresses))
         delete_contacts_for_customer(db, customer.id)
         delete_addresses_for_customer(db, customer.id)
 
-        # Create one Contact row per weclapp contact party; fall back to the
-        # main customer item itself when no separate contact parties exist.
         parties_to_sync = weclapp_contact_parties if weclapp_contact_parties else [item]
         for seq, party in enumerate(parties_to_sync, start=1):
             contact = _build_contact(party, weclapp_addresses, sequence=seq)
             db.add(contact)
             db.flush()
             db.execute(insert(customer_contact).values(customer_id=customer.id, contact_id=contact.id))
+        logger.info("  [%d] Synced %d contact(s)", weclapp_id, len(parties_to_sync))
 
-        # Each weclapp address entry may act as invoice, delivery, or both –
-        # create one Address row per entry and link them all to the customer.
-        for addr_obj in _build_addresses_for_customer(weclapp_addresses, customer_id=customer.id):
+        addr_objs = _build_addresses_for_customer(weclapp_addresses, customer_id=customer.id)
+        for addr_obj in addr_objs:
             db.add(addr_obj)
             db.flush()
             db.execute(insert(customer_address).values(customer_id=customer.id, address_id=addr_obj.id))
+        logger.info("  [%d] Synced %d address(es)", weclapp_id, len(addr_objs))
 
-    db.commit()
-    return {"created": created, "updated": updated}
+        db.commit()
+        return action
+    except Exception:
+        db.rollback()
+        logger.exception("  [%d] Failed — rolled back", weclapp_id)
+        raise
+    finally:
+        db.close()
+
+
+def _sync_customers() -> dict:
+    logger.info("Starting customer sync: fetching all parties from Weclapp...")
+    items = weclapp_fetch_all("/party", extra_params={"customer-eq": "true", "partyType-eq": "ORGANIZATION"})
+    total = len(items)
+    logger.info("Fetched %d customer(s) from Weclapp — processing with concurrency=%d", total, CUSTOMER_SYNC_CONCURRENCY)
+
+    all_contact_ids = {c["id"] for item in items for c in (item.get("contacts") or [])}
+    contact_parties_map: dict = {}
+    if all_contact_ids:
+        logger.info(
+            "Fetching %d unique contact party(ies) from Weclapp in batches",
+            len(all_contact_ids),
+        )
+
+        contact_parties_map = {}
+
+        if all_contact_ids:
+            all_contact_ids = list(all_contact_ids)  # or sorted(all_contact_ids)
+
+        batch_size = 500
+
+        for i in range(0, len(all_contact_ids), batch_size):
+            batch_ids = all_contact_ids[i:i + batch_size]
+
+            ids_str = ", ".join(f'"{cid}"' for cid in batch_ids)
+
+            logger.info(
+                "Fetching batch %d-%d (%d IDs)",
+                i + 1,
+                min(i + batch_size, len(all_contact_ids)),
+                len(batch_ids),
+            )
+
+            parties = weclapp_fetch_all(
+                "/party",
+                extra_params={
+                    "filter": f'(id in [{ids_str}])'
+                }
+            )
+
+            contact_parties_map.update(
+                {party["id"]: party for party in parties}
+            )
+
+        logger.info(
+            "Fetched %d contact party(ies)",
+            len(contact_parties_map),
+        )
+
+    created = updated = failed = 0
+    with ThreadPoolExecutor(max_workers=CUSTOMER_SYNC_CONCURRENCY) as executor:
+        futures = {
+            executor.submit(_process_single_customer, item, idx, total, contact_parties_map): item
+            for idx, item in enumerate(items, start=1)
+        }
+        for future in as_completed(futures):
+            try:
+                action = future.result()
+                if action == "created":
+                    created += 1
+                else:
+                    updated += 1
+            except Exception:
+                failed += 1
+
+    logger.info("Customer sync complete: created=%d, updated=%d, failed=%d", created, updated, failed)
+    return {"created": created, "updated": updated, "failed": failed}
+
+
+def _run_customer_sync_background() -> None:
+    db = SessionLocal()
+    try:
+        logger.info("Background customer sync started")
+        sales_channels = _sync_sales_channels(db)
+        logger.info("Background sync — sales channels done: %s", sales_channels)
+    except Exception:
+        logger.exception("Background customer sync failed during sales channel sync")
+        return
+    finally:
+        db.close()
+
+    try:
+        customers = _sync_customers()
+        logger.info("Background sync — customers done: %s", customers)
+        logger.info("Background customer sync finished successfully")
+    except Exception:
+        logger.exception("Background customer sync failed")
 
 
 @weclapp_sync_router.post("/articles", response_model=ResponseBase[dict])
@@ -356,19 +462,12 @@ def sync_articles_from_weclapp(
 
 @weclapp_sync_router.post("/customers", response_model=ResponseBase[dict])
 def sync_customers_from_weclapp(
+    background_tasks: BackgroundTasks,
     current_user: User = Depends(get_current_user),
-    db: Session = Depends(get_db),
 ):
-    try:
-        sales_channels = _sync_sales_channels(db)
-        customers = _sync_customers(db)
-    except Exception as e:
-        raise HTTPException(status_code=502, detail=f"Weclapp customer sync failed: {str(e)}")
-
+    background_tasks.add_task(_run_customer_sync_background)
+    logger.info("Customer sync enqueued as background task by user=%s", current_user.id)
     return ResponseBase(
-        message="Weclapp customer sync completed successfully",
-        data={
-            "sales_channels": sales_channels,
-            "customers": customers,
-        },
+        message="Weclapp customer sync started in the background",
+        data={"status": "running"},
     )
